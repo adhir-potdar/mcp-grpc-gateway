@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-grpc-gateway
+  namespace: default
+  labels:
+    app: mcp-grpc-gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: mcp-grpc-gateway
+  template:
+    metadata:
+      labels:
+        app: mcp-grpc-gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+
+      containers:
+        - name: gateway
+          image: mcp-grpc-gateway:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+
+          env:
+            - name: GATEWAY_CONFIG
+              value: /app/config/gateway.yaml
+            - name: GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-gateway-secrets
+                  key: api-key
+
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 2
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+      volumes:
+        - name: config
+          configMap:
+            name: mcp-gateway-config
+
+      terminationGracePeriodSeconds: 30
+
+---
+# Secret — create separately, never commit real values to git
+# kubectl create secret generic mcp-gateway-secrets \
+#   --from-literal=api-key="<your-api-key>"
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mcp-gateway-secrets
+  namespace: default
+type: Opaque
+# data:
+#   api-key: <base64-encoded-api-key>

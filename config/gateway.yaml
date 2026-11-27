@@ -1,0 +1,46 @@
+# MCP gRPC Gateway — production configuration template
+# Copy and edit this file for your environment.
+# Set GATEWAY_CONFIG=/path/to/your/config.yaml before starting the gateway.
+# Environment variables are expanded using ${VAR} syntax.
+
+gateway_name: "mcp-grpc-gateway"
+gateway_version: "1.0.0"
+
+server:
+  host: "0.0.0.0"
+  port: 8080
+  workers: 2
+  log_level: "INFO"
+  mcp_path: "/mcp"
+  health_path: "/health"
+
+auth:
+  # mode: none | api_key | jwt
+  mode: api_key
+  api_keys:
+    - "${GATEWAY_API_KEY}"
+  # JWT settings — used when mode: jwt
+  # jwt_secret: "${JWT_SECRET}"
+  # jwt_algorithm: "HS256"
+  # jwt_audience: "mcp-gateway"
+
+services:
+  # Add your gRPC services here.
+  # Each service entry maps one or more gRPC methods to MCP tools.
+  #
+  # Example:
+  # - name: my_service
+  #   address: "my-service-host:50051"
+  #   tls: false
+  #   tools:
+  #     - grpc_method: "package.MyService/MyMethod"
+  #       tool_name: "my_tool"
+  #       description: "What this tool does."
+  #       timeout_seconds: 15.0
+  #
+  # To auto-discover all methods via gRPC reflection, omit the tools list:
+  # - name: my_service
+  #   address: "my-service-host:50051"
+  #   tls: false
+  #
+  # See examples/gateway_config.yaml for a working demo configuration.

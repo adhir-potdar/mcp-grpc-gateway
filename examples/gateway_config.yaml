@@ -1,0 +1,45 @@
+# MCP Gateway config for the Book Service demo.
+# Points to the sample gRPC server running locally on port 50055.
+
+gateway_name: "book-demo-gateway"
+gateway_version: "1.0.0"
+
+server:
+  host: "0.0.0.0"
+  port: 8080
+  workers: 1
+  log_level: "INFO"
+  mcp_path: "/mcp"
+  health_path: "/health"
+
+auth:
+  mode: api_key
+  api_keys:
+    - "demo-key-123"   # fixed key for the demo — change in production
+
+services:
+  - name: bookstore
+    address: "localhost:50055"   # the sample gRPC server
+    tls: false
+
+    tools:
+      - grpc_method: "bookstore.BookService/SearchBooks"
+        tool_name: "search_books"
+        description: >
+          Search the book catalogue by keyword.
+          Optionally filter by category (Engineering, AI, Architecture, Operations).
+          Returns a list of matching books with title, author, rating, and description.
+        timeout_seconds: 10.0
+
+      - grpc_method: "bookstore.BookService/GetBook"
+        tool_name: "get_book"
+        description: >
+          Retrieve full details for a single book by its ID.
+          Returns title, author, category, rating, year, and description.
+        timeout_seconds: 5.0
+
+      - grpc_method: "bookstore.BookService/ListCategories"
+        tool_name: "list_categories"
+        description: >
+          List all available book categories in the catalogue.
+        timeout_seconds: 5.0

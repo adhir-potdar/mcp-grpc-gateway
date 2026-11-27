@@ -1,0 +1,50 @@
+version: "3.9"
+
+# MCP gRPC Gateway — local development stack
+# Replace mock services with real gRPC service images for staging/production.
+
+services:
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      GATEWAY_CONFIG: /app/config/gateway.yaml
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-changeme-replace-in-production}
+      DEV: "true"
+    volumes:
+      - ../config:/app/config:ro
+    depends_on:
+      - search-svc
+      - billing-svc
+      - vector-db-svc
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ── Mock gRPC backends ────────────────────────────────────────────────────
+  # Replace these with your real service images.
+  # Each must expose a gRPC port and have gRPC server reflection enabled.
+
+  search-svc:
+    image: grpc-mock-search:latest   # replace with your image
+    ports:
+      - "50051:50051"
+
+  billing-svc:
+    image: grpc-mock-billing:latest  # replace with your image
+    ports:
+      - "50052:50051"
+
+  vector-db-svc:
+    image: grpc-mock-vectordb:latest # replace with your image
+    ports:
+      - "50053:50051"

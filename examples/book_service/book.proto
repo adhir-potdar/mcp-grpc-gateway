@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package bookstore;
+
+// BookService — a simple library search service.
+// This is a normal gRPC service. It has no knowledge of MCP.
+// The MCP gateway exposes its methods as AI tools without any changes here.
+service BookService {
+  rpc SearchBooks      (SearchBooksRequest)       returns (SearchBooksResponse);
+  rpc GetBook          (GetBookRequest)            returns (Book);
+  rpc ListCategories   (ListCategoriesRequest)     returns (ListCategoriesResponse);
+}
+
+// ── Request / Response types ──────────────────────────────────────────────────
+
+message SearchBooksRequest {
+  string query    = 1;  // keyword to search title, author, description
+  int32  limit    = 2;  // max results (default 10)
+  string category = 3;  // optional: filter by category
+}
+
+message SearchBooksResponse {
+  repeated Book books       = 1;
+  int32         total_count = 2;
+}
+
+message GetBookRequest {
+  string book_id = 1;
+}
+
+message ListCategoriesRequest {}
+
+message ListCategoriesResponse {
+  repeated string categories = 1;
+}
+
+// ── Domain types ──────────────────────────────────────────────────────────────
+
+message Book {
+  string book_id     = 1;
+  string title       = 2;
+  string author      = 3;
+  string category    = 4;
+  double rating      = 5;
+  int32  year        = 6;
+  string description = 7;
+}

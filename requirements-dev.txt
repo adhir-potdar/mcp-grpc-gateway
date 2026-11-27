@@ -1,0 +1,5 @@
+# Development-only dependencies — not needed to run the gateway in production
+-r requirements.txt
+
+# Proto stub generation (run once when .proto files change)
+grpcio-tools>=1.67.0

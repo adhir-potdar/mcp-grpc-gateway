@@ -1,0 +1,52 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcp-gateway-config
+  namespace: default
+  labels:
+    app: mcp-grpc-gateway
+data:
+  gateway.yaml: |
+    gateway_name: "mcp-grpc-gateway"
+    gateway_version: "1.0.0"
+
+    server:
+      host: "0.0.0.0"
+      port: 8080
+      workers: 2
+      log_level: "INFO"
+      mcp_path: "/mcp"
+      health_path: "/health"
+
+    auth:
+      mode: api_key
+      api_keys:
+        - "${GATEWAY_API_KEY}"
+
+    services:
+      - name: search
+        address: "search-svc.default.svc.cluster.local:50051"
+        tls: false
+        tools:
+          - grpc_method: "search.SearchService/Search"
+            tool_name: "search_documents"
+            description: "Search the document corpus"
+            timeout_seconds: 15.0
+
+      - name: billing
+        address: "billing-svc.default.svc.cluster.local:50051"
+        tls: false
+        tools:
+          - grpc_method: "billing.BillingService/GetInvoice"
+            tool_name: "get_invoice"
+            description: "Retrieve an invoice by ID"
+            timeout_seconds: 10.0
+
+      - name: vector_db
+        address: "vector-db-svc.default.svc.cluster.local:50051"
+        tls: false
+        tools:
+          - grpc_method: "vectordb.VectorDBService/QuerySimilar"
+            tool_name: "query_similar_vectors"
+            description: "Find similar vectors by embedding"
+            timeout_seconds: 20.0
