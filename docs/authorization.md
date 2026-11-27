@@ -335,6 +335,62 @@ auth:
 
 ---
 
+### Pattern 1a — AWS IAM (Machine-to-Machine)
+
+AWS IAM is used when the MCP client is an AWS service — a Lambda function, an ECS task, or a Bedrock agent — rather than a human user or external application. Instead of issuing a JWT, the calling service signs the HTTP request using **SigV4** (AWS's request signing standard). The gateway verifies the signature by calling AWS STS.
+
+```
+Lambda / ECS Task / Bedrock Agent
+   │  Signs POST /mcp request using SigV4
+   │  (boto3 / AWS SDK handles signing automatically)
+   ▼
+Gateway
+   │  1. Receives SigV4-signed request
+   │  2. Calls AWS STS — GetCallerIdentity
+   │  3. STS returns:
+   │     { "Arn": "arn:aws:iam::123456789:role/my-agent-role",
+   │       "Account": "123456789", "UserId": "AROAXXXXX" }
+   │  4. Uses IAM role ARN for authorization decision
+   ▼
+gRPC call (if permitted)
+```
+
+**What changes in gateway code — SigV4 verification:**
+
+```python
+import boto3
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSRequest
+
+class AWSIAMAuthMiddleware:
+    def __init__(self):
+        self.sts = boto3.client("sts")
+
+    def validate(self, request: Request) -> dict:
+        # Verify identity by calling STS with the caller's signed credentials
+        # In practice, use aws-request-signer or API Gateway IAM auth to handle this
+        identity = self.sts.get_caller_identity()
+        return {
+            "sub":  identity["UserId"],
+            "arn":  identity["Arn"],
+            "account": identity["Account"],
+        }
+```
+
+> **Note:** Full SigV4 request verification in a custom HTTP server is complex. The recommended approach on AWS is to place **API Gateway with IAM authorization** in front of the MCP gateway — API Gateway handles SigV4 verification and forwards a verified identity header to the gateway.
+
+**When to use AWS IAM vs Cognito:**
+
+| Caller | Authentication |
+|---|---|
+| Human users, external apps, IDEs | Cognito (JWT — Pattern 1) |
+| Lambda, ECS tasks, Bedrock agents | AWS IAM SigV4 (Pattern 1a) |
+| On-premise or non-AWS services | Cognito machine `client_credentials` flow |
+
+On AWS deployments, you will typically need both — Cognito for human/external callers and IAM for internal AWS service callers.
+
+---
+
 ### Pattern 2 — OPA (Open Policy Agent)
 
 OPA is a dedicated policy engine. The gateway sends it a JSON query on each request. OPA evaluates rules written in its Rego language and returns a decision. Policy lives in OPA — not in the gateway config — so it can be updated without restarting the gateway.
@@ -533,14 +589,15 @@ auth:
 
 ### Comparison
 
-| | Pattern 1 — JWT + IAM Claims | Pattern 2 — OPA | Pattern 2a — AWS Verified Permissions |
-|---|---|---|---|
-| **Where policy lives** | Gateway config | OPA policy store | AWS Verified Permissions (Cedar) |
-| **Runtime call per request** | No — local JWT validation | Yes — HTTP to OPA (~1–5ms) | Yes — AWS API call (~5–15ms) |
-| **Policy changes** | Gateway config + redeploy | OPA policy update only | AVP policy update only |
-| **Infrastructure to manage** | None | OPA cluster | None — fully managed |
-| **Complexity** | Low | Medium | Medium |
-| **Best for** | Simple role-based rules | Self-hosted, cross-system policy | AWS-native deployments |
+| | Pattern 1 — JWT + IAM Claims | Pattern 1a — AWS IAM (SigV4) | Pattern 2 — OPA | Pattern 2a — AWS Verified Permissions |
+|---|---|---|---|---|
+| **Caller type** | Human users / external apps | AWS services (Lambda, ECS, Bedrock) | Any | Any |
+| **Where policy lives** | Gateway config | IAM policies | OPA policy store | AVP (Cedar) |
+| **Runtime call per request** | No — local JWT validation | Yes — STS / API Gateway | Yes — HTTP to OPA (~1–5ms) | Yes — AWS API (~5–15ms) |
+| **Policy changes** | Gateway config + redeploy | IAM policy update | OPA policy update only | AVP policy update only |
+| **Infrastructure to manage** | None | None (managed by AWS) | OPA cluster | None — fully managed |
+| **Complexity** | Low | Medium | Medium | Medium |
+| **Best for** | Simple role-based rules | Machine-to-machine on AWS | Self-hosted / on-premise | AWS-native deployments |
 
 ---
 
@@ -553,6 +610,11 @@ Move to **Pattern 2 (OPA)** when:
 - The same policy governs multiple systems (REST APIs, gRPC, MCP)
 - Rules involve dynamic context — time of day, data classification, tenant isolation, or relationship-based access
 - You are running self-hosted or on-premise
+
+Use **Pattern 1a (AWS IAM)** when:
+- The MCP client is an AWS service — Lambda, ECS task, or Bedrock agent
+- You want machine-to-machine authentication without issuing long-lived credentials
+- Combine with Pattern 1 (Cognito) when both human and machine callers exist
 
 Move to **Pattern 2a (AWS Verified Permissions)** when:
 - Your infrastructure is on AWS
