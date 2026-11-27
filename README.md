@@ -238,6 +238,18 @@ ProtoReflectionService.newInstance()
 
 ---
 
+## Authorization
+
+The gateway handles authentication (validating who the caller is) out of the box. Authorization — controlling which callers can invoke which tools, with what arguments, and what data they are permitted to see — requires additional design decisions specific to your environment.
+
+See [`docs/authorization.md`](docs/authorization.md) for a full explanation of:
+- How authentication works in the gateway today
+- The authorization gap and why it matters
+- Two approaches: gateway-native policy vs. delegating to an existing authorization layer (OPA, IAM)
+- Three levels: tool-level ACLs, parameter constraints, response field filtering
+
+---
+
 ## Security Notes
 
 - Never set `auth.mode: none` in production
