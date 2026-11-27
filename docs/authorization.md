@@ -262,3 +262,196 @@ Regardless of which authorization approach is chosen, two things always belong i
 2. **Enforcement** — even if the policy decision comes from an external system, the gateway is the enforcement point. It is the one that blocks or allows the gRPC call and applies response filters. The external system advises; the gateway acts.
 
 Policy definition can live elsewhere. Policy enforcement must live at the boundary.
+
+---
+
+## Integrating with Third-Party IAM and OPA
+
+There are two practical integration patterns depending on what your authorization system provides.
+
+---
+
+### Pattern 1 — JWT from IAM (Okta, Azure AD, Auth0, Keycloak)
+
+The IAM issues a signed JWT to the MCP client at login time. The gateway validates it locally on every request — no runtime call to the IAM is needed per request.
+
+```
+MCP Client
+   │  gets JWT from IAM (login / client_credentials flow)
+   │  POST /mcp  Authorization: Bearer <JWT>
+   ▼
+Gateway
+   │  1. Fetches IAM's public keys from JWKS endpoint (cached, refreshed periodically)
+   │     e.g. https://your-org.okta.com/oauth2/v1/keys
+   │  2. Validates JWT signature using those keys
+   │  3. Checks expiry, issuer, audience
+   │  4. Extracts claims: roles, scopes, sub, tenant_id
+   │  5. Uses claims to make local tool-level authorization decision
+   ▼
+gRPC call (if permitted)
+```
+
+**What changes in the gateway — JWKS-based JWT validation:**
+
+```python
+# middleware.py — validate JWT using IAM's public keys
+import httpx
+from jose import jwt
+
+class AuthMiddleware:
+    def __init__(self, config):
+        self._jwks_uri = config.jwt_jwks_uri   # e.g. https://your-org.okta.com/oauth2/v1/keys
+        self._jwks_cache = None
+
+    def _get_public_keys(self):
+        if not self._jwks_cache:
+            resp = httpx.get(self._jwks_uri)
+            self._jwks_cache = resp.json()["keys"]
+        return self._jwks_cache
+
+    def _validate_jwt(self, request):
+        token = self._get_bearer_token(request)
+        keys = self._get_public_keys()
+        # jose validates signature, expiry, issuer, and audience
+        claims = jwt.decode(
+            token, keys,
+            algorithms=["RS256"],
+            audience=self.config.jwt_audience,
+        )
+        return claims   # {"sub": "user-456", "roles": ["analyst"], "tenant_id": "acme"}
+```
+
+The returned claims dict is then available for tool-level authorization checks on every `tools/call`.
+
+**Gateway config additions:**
+
+```yaml
+auth:
+  mode: jwt
+  jwt_jwks_uri: "https://your-org.okta.com/oauth2/v1/keys"
+  jwt_audience: "mcp-gateway"
+  jwt_algorithm: "RS256"
+```
+
+---
+
+### Pattern 2 — OPA (Open Policy Agent)
+
+OPA is a dedicated policy engine. The gateway sends it a JSON query on each request. OPA evaluates rules written in its Rego language and returns a decision. Policy lives in OPA — not in the gateway config — so it can be updated without restarting the gateway.
+
+```
+MCP Client
+   │  POST /mcp  Authorization: Bearer <JWT>
+   ▼
+Gateway
+   │  1. Validates JWT (confirms identity — same as Pattern 1)
+   │  2. Sends authorization query to OPA:
+   │
+   │     POST http://opa:8181/v1/data/mcp/authz
+   │     {
+   │       "input": {
+   │         "subject": { "sub": "user-456", "roles": ["analyst"] },
+   │         "action":   "tools/call",
+   │         "resource": "get_invoice",
+   │         "arguments": { "invoice_id": "INV-99" }
+   │       }
+   │     }
+   │
+   │  3. OPA returns:
+   │     { "result": { "allow": true, "exclude_fields": ["bank_account"] } }
+   │
+   │  4. allow=false → return error to MCP client, gRPC never called
+   │  5. allow=true  → call gRPC, strip exclude_fields from response
+   ▼
+Filtered response returned to MCP client
+```
+
+**OPA policy (Rego):**
+
+```rego
+package mcp.authz
+
+default allow = false
+
+# Analysts can call get_invoice
+allow {
+    input.action == "tools/call"
+    input.resource == "get_invoice"
+    "analyst" in input.subject.roles
+}
+
+# Admins can call any tool
+allow {
+    "admin" in input.subject.roles
+}
+
+# Fields analysts are not permitted to see in get_invoice response
+exclude_fields["get_invoice"]["analyst"] = ["bank_account", "tax_id", "internal_cost"]
+```
+
+**What changes in gateway code — OPA client:**
+
+```python
+# A new authz client called after authentication, before gRPC invocation
+import httpx
+
+class OPAClient:
+    def __init__(self, opa_url: str):
+        self.url = f"{opa_url}/v1/data/mcp/authz"
+
+    def evaluate(self, subject: dict, action: str,
+                 resource: str, arguments: dict) -> dict:
+        payload = {
+            "input": {
+                "subject":   subject,
+                "action":    action,
+                "resource":  resource,
+                "arguments": arguments,
+            }
+        }
+        resp = httpx.post(self.url, json=payload, timeout=2.0)
+        resp.raise_for_status()
+        return resp.json().get("result", {})
+
+
+# In router.py — tools/call handler, after authentication
+opa_result = opa_client.evaluate(
+    subject=claims,           # extracted from JWT
+    action="tools/call",
+    resource=tool_name,
+    arguments=arguments,
+)
+
+if not opa_result.get("allow"):
+    return _error(rpc.id, -32001, f"Not permitted to call '{tool_name}'")
+
+# Call gRPC
+result_dict = entry.client.invoke(...)
+
+# Strip fields OPA said to exclude
+for field in opa_result.get("exclude_fields", []):
+    result_dict.pop(field, None)
+```
+
+---
+
+### Comparison
+
+| | Pattern 1 — JWT + IAM Claims | Pattern 2 — OPA |
+|---|---|---|
+| **Where policy lives** | Gateway config (using JWT claims) | OPA — separate policy store |
+| **Runtime call per request** | No — JWT validated locally | Yes — HTTP call to OPA (~1–5ms local) |
+| **Policy changes** | Gateway config update + redeploy | Update OPA policy only, no restart |
+| **Complexity** | Low | Medium |
+| **Best for** | Simple role-based rules | Complex, dynamic, or cross-system policies |
+
+---
+
+### Practical Recommendation
+
+Start with **Pattern 1 (JWT + IAM claims)**. It is simpler, adds no latency, and handles most enterprise role-based scenarios. The gateway already validates JWTs — the claims are already available. Tool-level ACLs can be defined in `gateway.yaml` using those claims.
+
+Move to **Pattern 2 (OPA)** when:
+- Policy needs to change without redeploying the gateway
+- The same policy governs multiple systems (REST APIs, gRPC, MCP)
+- Rules involve dynamic context — time of day, data classification, tenant isolation, or relationship-based access
