@@ -435,15 +435,112 @@ for field in opa_result.get("exclude_fields", []):
 
 ---
 
+---
+
+### Pattern 2a — AWS Verified Permissions (OPA equivalent on AWS)
+
+If your infrastructure runs on AWS, **AWS Verified Permissions** is the managed equivalent of OPA. It uses the **Cedar** policy language instead of Rego, and is fully managed — no OPA cluster to run or maintain.
+
+```
+MCP Client
+   │  POST /mcp  Authorization: Bearer <Cognito JWT>
+   ▼
+Gateway
+   │  1. Validates Cognito JWT using Cognito JWKS endpoint
+   │  2. Sends authorization query to AWS Verified Permissions:
+   │
+   │     IsAuthorized API call:
+   │     {
+   │       "policyStoreId": "PSEXAMPLEabcdefg",
+   │       "principal":  { "entityType": "MCP::User", "entityId": "user-456" },
+   │       "action":     { "actionType": "MCP::Action", "actionId": "tools/call" },
+   │       "resource":   { "entityType": "MCP::Tool", "entityId": "get_invoice" },
+   │       "context":    { "contextMap": { "roles": { "set": [{"string": "analyst"}] } } }
+   │     }
+   │
+   │  3. Verified Permissions returns: { "decision": "ALLOW" / "DENY" }
+   │  4. DENY → return error, gRPC never called
+   │  5. ALLOW → call gRPC, return response
+   ▼
+gRPC call
+```
+
+**Cedar policy (AWS Verified Permissions):**
+
+```cedar
+// Analysts can call get_invoice
+permit (
+    principal in MCP::Role::"analyst",
+    action == MCP::Action::"tools/call",
+    resource == MCP::Tool::"get_invoice"
+);
+
+// Admins can call any tool
+permit (
+    principal in MCP::Role::"admin",
+    action == MCP::Action::"tools/call",
+    resource
+);
+```
+
+**What changes in gateway code — AWS Verified Permissions client:**
+
+```python
+import boto3
+
+class VerifiedPermissionsClient:
+    def __init__(self, policy_store_id: str, region: str = "us-east-1"):
+        self.client = boto3.client("verifiedpermissions", region_name=region)
+        self.policy_store_id = policy_store_id
+
+    def evaluate(self, subject: dict, action: str, resource: str) -> bool:
+        response = self.client.is_authorized(
+            policyStoreId=self.policy_store_id,
+            principal={
+                "entityType": "MCP::User",
+                "entityId": subject["sub"],
+            },
+            action={
+                "actionType": "MCP::Action",
+                "actionId": action,
+            },
+            resource={
+                "entityType": "MCP::Tool",
+                "entityId": resource,
+            },
+        )
+        return response["decision"] == "ALLOW"
+
+
+# In router.py
+if not avp_client.evaluate(claims, "tools/call", tool_name):
+    return _error(rpc.id, -32001, f"Not permitted to call '{tool_name}'")
+```
+
+**Gateway config additions:**
+
+```yaml
+auth:
+  mode: jwt
+  jwt_jwks_uri: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_abc123/.well-known/jwks.json"
+  jwt_audience: "your-app-client-id"
+  jwt_algorithm: "RS256"
+  avp_policy_store_id: "PSEXAMPLEabcdefg"
+  avp_region: "us-east-1"
+```
+
+---
+
 ### Comparison
 
-| | Pattern 1 — JWT + IAM Claims | Pattern 2 — OPA |
-|---|---|---|
-| **Where policy lives** | Gateway config (using JWT claims) | OPA — separate policy store |
-| **Runtime call per request** | No — JWT validated locally | Yes — HTTP call to OPA (~1–5ms local) |
-| **Policy changes** | Gateway config update + redeploy | Update OPA policy only, no restart |
-| **Complexity** | Low | Medium |
-| **Best for** | Simple role-based rules | Complex, dynamic, or cross-system policies |
+| | Pattern 1 — JWT + IAM Claims | Pattern 2 — OPA | Pattern 2a — AWS Verified Permissions |
+|---|---|---|---|
+| **Where policy lives** | Gateway config | OPA policy store | AWS Verified Permissions (Cedar) |
+| **Runtime call per request** | No — local JWT validation | Yes — HTTP to OPA (~1–5ms) | Yes — AWS API call (~5–15ms) |
+| **Policy changes** | Gateway config + redeploy | OPA policy update only | AVP policy update only |
+| **Infrastructure to manage** | None | OPA cluster | None — fully managed |
+| **Complexity** | Low | Medium | Medium |
+| **Best for** | Simple role-based rules | Self-hosted, cross-system policy | AWS-native deployments |
 
 ---
 
@@ -455,3 +552,9 @@ Move to **Pattern 2 (OPA)** when:
 - Policy needs to change without redeploying the gateway
 - The same policy governs multiple systems (REST APIs, gRPC, MCP)
 - Rules involve dynamic context — time of day, data classification, tenant isolation, or relationship-based access
+- You are running self-hosted or on-premise
+
+Move to **Pattern 2a (AWS Verified Permissions)** when:
+- Your infrastructure is on AWS
+- You want a fully managed policy engine with no cluster to operate
+- You are already using Amazon Cognito for identity
